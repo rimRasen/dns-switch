@@ -1,0 +1,7 @@
+# build output and release packages
+bin/
+dist/
+
+# logs and local debug switches
+*.log
+ui-debug.flag
