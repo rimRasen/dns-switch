@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 - 2026-12-10
+
+- **One-file setup:** `DnsSwitch-Setup-<version>.exe` replaces the zip and its scripts. Run it, click Install, done. `/S` installs silently.
+- Uninstalling from Settings > Apps now uses the setup program (with a confirmation and a final message) instead of a PowerShell script; `--uninstall /S` for no dialogs.
+- Install and uninstall no longer start PowerShell windows; the last uninstall step is done by the service program (`DnsSwitchService.exe --cleanup`).
+- Upgrading from 1.0.0 removes its old uninstall scripts.
+
 ## 1.0.0 - 2026-12-10
 
 First release.

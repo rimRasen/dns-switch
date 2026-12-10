@@ -26,24 +26,26 @@ A small Windows tray app for switching your DNS between **Quad9** (optionally en
 
 ## Install
 
-1. Download `DnsSwitch-<version>.zip` from [Releases](../../releases) and unzip it.
-2. Double-click **`install.cmd`** and accept the administrator prompt (needed once, to install the background service).
+1. Download **`DnsSwitch-Setup-<version>.exe`** from [Releases](../../releases) and run it.
+2. Accept the administrator prompt (needed once, to install the background service) and click **Install**.
 3. Click the shield in the system tray (it may be under the **^** hidden-icons arrow).
 
-The programs aren't code-signed, so Windows SmartScreen may warn about them. You can check the download against `SHA256SUMS.txt` (inside the zip) and the `.sha256` file on the release page, or build it yourself from source (below).
+Running the setup again installs over the existing version and keeps your settings. For scripted installs, `DnsSwitch-Setup-<version>.exe /S` installs silently (`/NoLaunch` to not start the tray app afterwards).
+
+The setup isn't code-signed, so Windows SmartScreen may show *Windows protected your PC*: choose **More info > Run anyway** if you trust the download. You can check it against the `.sha256` file on the release page first, or build it yourself from source (below).
 
 **Start with Windows** is off by default: turn it on from the gear menu or the tray icon's right-click menu. The service starts with Windows either way and keeps your choice applied.
 
 ## Uninstall
 
-**Settings > Apps > Installed apps > DNS Switch > Uninstall**, or run `uninstall.cmd` from the zip. Uninstalling puts each network adapter's DNS back the way it was before DNS Switch changed it, removes the encrypted-DNS setting it added, and removes the service, files and settings. A short record of what it did is left in `C:\ProgramData\DnsSwitch-uninstall.log`.
+**Settings > Apps > Installed apps > DNS Switch > Uninstall** (or `"C:\Program Files\DNS Switch\DnsSwitchSetup.exe" --uninstall`, add `/S` for no dialogs). Uninstalling puts each network adapter's DNS back the way it was before DNS Switch changed it, removes the encrypted-DNS setting it added, and removes the service, files and settings. A short record of what it did is left in `C:\ProgramData\DnsSwitch-uninstall.log`.
 
 ## What it changes on your PC
 
 - **A Windows service** named *DNS Switch* (`DnsSwitchService.exe`, runs as LocalSystem) that does the admin-only work. The tray app runs as you and talks to it through a local named pipe (`\\.\pipe\DnsSwitch`) that only signed-in local users can open and that accepts a handful of fixed commands.
 - **DNS servers** on your physical network adapters (not on virtual adapters such as Hyper-V, WSL or VPNs). Before changing an adapter for the first time, it saves that adapter's own settings under `HKLM\SOFTWARE\DnsSwitch\Original`, and puts them back when you switch off, switch to Cloudflare, or uninstall.
 - **Encrypted DNS** (Windows 11): sets the DNS client policy `DoHPolicy = 2` ("allow DNS over HTTPS") under `HKLM\SOFTWARE\Policies\Microsoft\Windows NT\DNSClient`, and marks Quad9's addresses for automatic upgrade to `https://dns.quad9.net/dns-query` without plain-text fallback. Because it uses the policy, Windows Settings may show the DNS encryption setting as managed by your organisation while it's on.
-- Files in `C:\Program Files\DNS Switch`, a Start menu shortcut, a Settings > Apps entry, and logs in `C:\ProgramData\DnsSwitch`.
+- Files in `C:\Program Files\DNS Switch` (the tray app, the service, and a copy of the setup used for uninstalling), a Start menu shortcut, a Settings > Apps entry, and logs in `C:\ProgramData\DnsSwitch`.
 
 No telemetry, no accounts, no network traffic of its own beyond your DNS lookups (and the Check's test lookups).
 
@@ -64,21 +66,22 @@ The policy route above was chosen because it was the one that actually produced 
 No Visual Studio or .NET SDK needed: it builds with the C# compiler that ships with .NET Framework 4.8 (C# 5).
 
 ```powershell
-tools\build.ps1        # -> bin\DnsSwitch.exe, bin\DnsSwitchService.exe
-tools\install.ps1      # install or update from bin\ (asks for admin)
+tools\build.ps1        # -> bin\DnsSwitch.exe, bin\DnsSwitchService.exe, bin\DnsSwitchSetup.exe
+tools\install.ps1      # silent install or update with bin\DnsSwitchSetup.exe (asks for admin)
 tools\test.ps1         # smoke test against the installed service (no admin, ~1 minute)
-tools\package.ps1      # -> dist\DnsSwitch-<version>.zip + .sha256
+tools\package.ps1      # -> dist\DnsSwitch-Setup-<version>.exe + .sha256
 tools\screenshots.ps1  # -> docs\screenshots\ (renders the panel off-screen)
-tools\uninstall.ps1
+tools\uninstall.ps1    # silent uninstall
 ```
 
 The version number lives in `src\AssemblyInfo.cs`.
 
 | Path | What it is |
 | --- | --- |
-| `src\DnsSwitchService.cs` | The service: DNS changes, saved settings, encrypted DNS, Cloudflare client, verification, named-pipe server |
+| `src\DnsSwitchService.cs` | The service: DNS changes, saved settings, encrypted DNS, Cloudflare client, verification, named-pipe server; `--cleanup` for the last step of uninstalling |
 | `src\DnsSwitch.cs` | The tray app and its panel (WinForms, drawn by hand) |
-| `src\AssemblyInfo.cs` | Version and product information shared by both programs |
+| `src\Setup.cs` | The setup: install dialog, silent install, uninstall; carries the other two programs as embedded resources |
+| `src\AssemblyInfo.cs` | Version and product information shared by all three programs |
 | `tools\` | Build, install, uninstall, test, package and screenshot scripts |
 
 ### Developer options

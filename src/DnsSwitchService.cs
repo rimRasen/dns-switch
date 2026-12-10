@@ -28,6 +28,8 @@ namespace DnsSwitch
     {
         static int Main(string[] args)
         {
+            // Run by DnsSwitchSetup.exe during uninstall, with the service stopped.
+            if (args.Length > 0 && args[0] == "--cleanup") return new Core().Cleanup();
             if (args.Length > 0 && args[0] == "--console")
             {
                 var core = new Core();
@@ -116,6 +118,7 @@ namespace DnsSwitch
         Timer reconcileTimer, debounceTimer;
         string warpModeCache = "";
         bool warpLockedCache;
+        bool echo;   // also print log lines (cleanup mode, read by the setup program)
         DateTime warpModeAt = DateTime.MinValue;
 
         public void Start()
@@ -164,6 +167,7 @@ namespace DnsSwitch
         // ---------- logging ----------
         void Log(string m)
         {
+            if (echo) Console.WriteLine(m);
             try
             {
                 lock (logGate)
@@ -541,6 +545,33 @@ foreach ($ip in $ips) {
             RestoreOriginals(null);
             FlushCache();
             lastMsg = "Back to your normal DNS settings";
+        }
+
+        // Last step of uninstalling: put back any adapter the service didn't (e.g. it wasn't running) and
+        // remove the encrypted-DNS settings. Leaves adapters alone while the Cloudflare client holds them.
+        public int Cleanup()
+        {
+            try
+            {
+                Directory.CreateDirectory(dataDir);
+                echo = true;
+                Log("uninstall cleanup");
+                string ws = WarpStatus();
+                if (ws == "Connected" || ws == "Connecting")
+                    Console.WriteLine("The Cloudflare One client is connected; it puts the DNS settings back itself.");
+                else
+                    RestoreOriginals(null);
+                if (DohSupported) ApplyDoh(false);
+                FlushCache();
+                Console.WriteLine("Removed the encrypted-DNS settings and checked every adapter's DNS.");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Log("cleanup failed: " + ex);
+                Console.WriteLine("Cleanup failed: " + ex.Message);
+                return 1;
+            }
         }
 
         // For uninstall: put every adapter back the way it was. If the Cloudflare client is connected it holds

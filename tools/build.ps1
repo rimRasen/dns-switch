@@ -26,4 +26,11 @@ Build-Ui $true
 & $csc /nologo /target:exe /platform:x64 /optimize+ "/out:$bin\DnsSwitchService.exe" "/win32icon:$ico" `
     /r:System.ServiceProcess.dll /r:System.Core.dll "/r:$sma" "$src\DnsSwitchService.cs" "$src\AssemblyInfo.cs"
 if ($LASTEXITCODE) { throw "Service build failed" }
+
+# Setup: both programs embedded as resources. AnyCPU so it can tell 32-bit Windows it isn't supported.
+& $csc /nologo /target:winexe /platform:anycpu /optimize+ "/out:$bin\DnsSwitchSetup.exe" "/win32manifest:$src\Setup.manifest" "/win32icon:$ico" `
+    "/resource:$bin\DnsSwitch.exe,DnsSwitch.exe" "/resource:$bin\DnsSwitchService.exe,DnsSwitchService.exe" "/resource:$ico,app.ico" `
+    /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.ServiceProcess.dll /r:System.Core.dll /r:Microsoft.CSharp.dll `
+    "$src\Setup.cs" "$src\AssemblyInfo.cs"
+if ($LASTEXITCODE) { throw "Setup build failed" }
 "Built: $bin"
