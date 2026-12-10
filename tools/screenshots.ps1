@@ -10,7 +10,7 @@ $s = $Scale.ToString([Globalization.CultureInfo]::InvariantCulture)
 Start-Process -Wait $exe -ArgumentList '--shot', "`"$tmp`"", $s
 $out = Join-Path $root 'docs\screenshots'
 New-Item -ItemType Directory -Force $out | Out-Null
-foreach ($n in 'quad9-doh-dark', 'quad9-doh-light', 'cloudflare-dark', 'cloudflare-light', 'off-dark', 'off-light', 'win10-dark') {
+foreach ($n in 'quad9-doh-dark', 'quad9-doh-light', 'cloudflare-dark', 'cloudflare-light', 'off-dark', 'off-light', 'win10-dark', 'portal-dark', 'rule-light') {
     Copy-Item (Join-Path $tmp "$n.png") (Join-Path $out "$n.png") -Force
 }
 Remove-Item $tmp -Recurse -Force

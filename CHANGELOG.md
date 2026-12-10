@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 - 2026-12-10
+
+- **Wi-Fi sign-in pages:** when a hotel, café or airport sign-in page is in the way of Quad9, DNS Switch pauses Quad9 so the page can load and turns encrypted Quad9 back on by itself once you're online. Tray notifications for both; clicking the first opens the sign-in page.
+- **Rules per network:** click Network in the panel to always use Quad9, the Cloudflare One client or normal DNS on that network. Rules apply whenever you connect; your usual choice applies elsewhere. Settings > Network rules lists them.
+- Networks that block Quad9 are detected and shown (*Quad9 blocked here*), with a notification; nothing is changed without you.
+- Fixed: clicking an item in a settings submenu (such as Diagnostics) could close the panel before the click registered.
+
 ## 1.1.0 - 2026-12-10
 
 - **One-file setup:** `DnsSwitch-Setup-<version>.exe` replaces the zip and its scripts. Run it, click Install, done. `/S` installs silently.

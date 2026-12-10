@@ -94,7 +94,7 @@ namespace DnsSwitch
         public string[] V4;
     }
 
-    class Core
+    partial class Core
     {
         const string PipeName = "DnsSwitch";
         const string RegPath = @"SOFTWARE\DnsSwitch";
@@ -132,6 +132,7 @@ namespace DnsSwitch
             NetworkChange.NetworkAvailabilityChanged += OnNetAvail;
             debounceTimer = new Timer(delegate { Reconcile("network change"); }, null, Timeout.Infinite, Timeout.Infinite);
             reconcileTimer = new Timer(delegate { Reconcile("periodic"); }, null, 10000, 60000);
+            StartNetworks();
         }
 
         public void Stop()
@@ -142,6 +143,7 @@ namespace DnsSwitch
             if (reconcileTimer != null) reconcileTimer.Dispose();
             if (debounceTimer != null) debounceTimer.Dispose();
             try { using (var c = new NamedPipeClientStream(".", PipeName)) c.Connect(500); } catch { }
+            StopNetworks();
             Log("service stop");
         }
 
@@ -579,6 +581,7 @@ foreach ($ip in $ips) {
         void RestoreAll()
         {
             SetReg("Mode", "off");
+            ClearPortal();
             bool warpWasOn = WarpStatus() == "Connected";
             if (warpWasOn && WarpLocked())
             {
@@ -606,31 +609,54 @@ foreach ($ip in $ips) {
         void Reconcile(string why)
         {
             if (stopping) return;
-            if (!Monitor.TryEnter(actionGate)) return;
+            NetInfo net = null;
+            bool force = why == "check";
+            // Timers skip a turn when busy; a requested check (NETCHECK) waits for its turn instead.
+            if (!Monitor.TryEnter(actionGate, force ? 30000 : 0)) return;
             try
             {
-                string ws = WarpStatus();
-                if (ws == "Connected" || ws == "Connecting") return;   // the Cloudflare client is in charge
-                var ads = Adapters(actPs);
-                if (GetReg("Mode", "off") != "quad9")
+                net = CurrentNetwork(actPs);
+                cachedNet = net;
+                string key = net == null ? "" : net.Key;
+                if (key != lastNetKey)
                 {
-                    // An adapter we changed earlier came back (e.g. a USB adapter plugged in while off): put it back.
-                    var stale = ads.Where(HasSaved).ToList();
-                    if (stale.Count == 0) return;
-                    Log("reconcile (" + why + "): restoring " + string.Join(", ", stale.Select(a => a.Name)));
-                    RestoreOriginals(stale);
-                    FlushCache();
-                    return;
+                    bool first = lastNetKey == null;
+                    lastNetKey = key;
+                    OnNetworkChanged(net, first);   // applies a rule for this network, if there is one
+                    force = true;
                 }
-                var need = ads.Where(a => !IsQuad9(a.V4)).ToList();
-                if (need.Count == 0) return;
-                Log("reconcile (" + why + "): Quad9 on " + string.Join(", ", need.Select(a => a.Name + " [" + string.Join(",", a.V4) + "]")));
-                SaveOriginals(need);
-                SetQuad9Servers(need.Select(a => a.Index));
-                FlushCache();
+                KeepAdaptersInLine(why);
             }
             catch (Exception ex) { Log("reconcile failed: " + ex.Message); }
             finally { Monitor.Exit(actionGate); }
+
+            // Probes can take seconds, so they run without holding the lock.
+            try { CheckNetwork(net, force); }
+            catch (Exception ex) { Log("network check failed: " + ex.Message); }
+        }
+
+        void KeepAdaptersInLine(string why)
+        {
+            string ws = WarpStatus();
+            if (ws == "Connected" || ws == "Connecting") return;   // the Cloudflare client is in charge
+            if (portalPaused) return;                              // automatic DNS until the sign-in page is done
+            var ads = Adapters(actPs);
+            if (GetReg("Mode", "off") != "quad9")
+            {
+                // An adapter we changed earlier came back (e.g. a USB adapter plugged in while off): put it back.
+                var stale = ads.Where(HasSaved).ToList();
+                if (stale.Count == 0) return;
+                Log("reconcile (" + why + "): restoring " + string.Join(", ", stale.Select(a => a.Name)));
+                RestoreOriginals(stale);
+                FlushCache();
+                return;
+            }
+            var need = ads.Where(a => !IsQuad9(a.V4)).ToList();
+            if (need.Count == 0) return;
+            Log("reconcile (" + why + "): Quad9 on " + string.Join(", ", need.Select(a => a.Name + " [" + string.Join(",", a.V4) + "]")));
+            SaveOriginals(need);
+            SetQuad9Servers(need.Select(a => a.Index));
+            FlushCache();
         }
 
         // ---------- status / verify ----------
@@ -663,6 +689,8 @@ foreach ($ip in $ips) {
             sb.Append("busyText=").Append(busyText).Append('\n');
             sb.Append("msg=").Append(lastMsg).Append('\n');
             sb.Append("adapters=").Append(string.Join(";", ads.Select(a => a.Name + "|" + a.Status + "|" + string.Join(", ", a.V4)))).Append('\n');
+            if (cachedNet == null) cachedNet = CurrentNetwork(statPs);
+            AppendNetworkStatus(sb);
             return sb.ToString();
         }
 
@@ -799,10 +827,24 @@ foreach ($ip in $ips) {
                 case "STATUS": return Status();
                 case "VERIFY": return Verify();
                 case "SET":
-                    if (arg == "quad9") return DoAction("set quad9", "Switching to Quad9", UseQuad9);
-                    if (arg == "cloudflare") return DoAction("set cloudflare", "Connecting the Cloudflare client", UseCloudflare);
-                    if (arg == "off") return DoAction("set off", "Turning off", UseOff);
+                    if (arg == "quad9") return DoAction("set quad9", "Switching to Quad9", delegate { ManualSet("quad9"); });
+                    if (arg == "cloudflare") return DoAction("set cloudflare", "Connecting the Cloudflare client", delegate { ManualSet("cloudflare"); });
+                    if (arg == "off") return DoAction("set off", "Turning off", delegate { ManualSet("off"); });
                     break;
+                case "RULE":
+                    if (arg == "quad9" || arg == "cloudflare" || arg == "off" || arg == "none")
+                        return DoAction("rule " + arg, "Saving the rule for this network", delegate { RuleForCurrent(arg); });
+                    break;
+                case "UNRULE":
+                    {
+                        string key = Uri.UnescapeDataString(line.Length > 7 ? line.Substring(7).Trim() : "");
+                        if (key.StartsWith("wifi:") || key.StartsWith("net:"))
+                            return DoAction("unrule", "Forgetting the rule", delegate { ForgetRule(key); });
+                        break;
+                    }
+                case "NETCHECK":
+                    Reconcile("check");
+                    return "ok=1\nhealth=" + health + "\nportal=" + (portalPaused ? "1" : "0") + "\nmsg=" + lastMsg;
                 case "DOH":
                     if (arg == "1" || arg == "0") return DoAction("doh " + arg, "Updating encryption", delegate { SetDoh(arg == "1"); });
                     break;

@@ -24,7 +24,7 @@ if (-not (Test-Path $ico)) {
 Build-Ui $true
 
 & $csc /nologo /target:exe /platform:x64 /optimize+ "/out:$bin\DnsSwitchService.exe" "/win32icon:$ico" `
-    /r:System.ServiceProcess.dll /r:System.Core.dll "/r:$sma" "$src\DnsSwitchService.cs" "$src\AssemblyInfo.cs"
+    /r:System.ServiceProcess.dll /r:System.Core.dll "/r:$sma" "$src\DnsSwitchService.cs" "$src\Networks.cs" "$src\AssemblyInfo.cs"
 if ($LASTEXITCODE) { throw "Service build failed" }
 
 # Setup: both programs embedded as resources. AnyCPU so it can tell 32-bit Windows it isn't supported.

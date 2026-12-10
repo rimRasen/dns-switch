@@ -150,6 +150,11 @@ namespace DnsSwitch
         public bool Doh, DohActive, Busy, DohSupported = true, WarpLocked;
         public string BusyText = "", Msg = "";
         public List<string[]> Adapters = new List<string[]>();
+        // networks: the one we're on, its rule (quad9/cloudflare/off or ""), health (ok/portal/blocked/offline)
+        public string NetName = "", Rule = "", Health = "";
+        public bool Portal;
+        public int PortalEvents;
+        public List<KeyValuePair<string, string>> Rules = new List<KeyValuePair<string, string>>();   // key -> action
 
         public static State From(Dictionary<string, string> d)
         {
@@ -173,14 +178,31 @@ namespace DnsSwitch
             if (d.TryGetValue("adapters", out v))
                 foreach (var a in v.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
                     s.Adapters.Add(a.Split('|'));
+            if (d.TryGetValue("network", out v)) s.NetName = v;
+            if (d.TryGetValue("rule", out v)) s.Rule = v;
+            if (d.TryGetValue("health", out v)) s.Health = v;
+            s.Portal = d.TryGetValue("portal", out v) && v == "1";
+            if (d.TryGetValue("portalEvents", out v)) int.TryParse(v, out s.PortalEvents);
+            if (d.TryGetValue("rules", out v))
+                foreach (var r in v.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var kv = r.Split('|');
+                    if (kv.Length == 2) s.Rules.Add(new KeyValuePair<string, string>(Uri.UnescapeDataString(kv[0]), kv[1]));
+                }
             return s;
         }
 
-        public bool On { get { return Effective == "quad9" || Effective == "cloudflare"; } }
+        // While a Wi-Fi sign-in page has Quad9 paused, the app still counts as on (Quad9 comes back by itself).
+        public bool On { get { return Effective == "quad9" || Effective == "cloudflare" || Portal; } }
         // An organisation-managed Cloudflare client that is connected can't be switched off from here.
         public bool LockedOn { get { return Effective == "cloudflare" && WarpLocked; } }
-        public string Shown { get { return On ? Effective : Provider; } }
-        public bool Encrypted { get { return Effective == "cloudflare" || (Effective == "quad9" && DohActive); } }
+        public string Shown { get { return Portal ? "quad9" : On ? Effective : Provider; } }
+        public bool Encrypted { get { return Effective == "cloudflare" || (Effective == "quad9" && DohActive && Health != "blocked"); } }
+
+        public static string ModeLabel(string mode)
+        {
+            return mode == "quad9" ? "Quad9" : mode == "cloudflare" ? "Cloudflare" : mode == "off" ? "Normal DNS" : "";
+        }
 
         public string WarpModeText
         {
@@ -205,7 +227,9 @@ namespace DnsSwitch
             get
             {
                 if (!ServiceOk) return "Service not running";
+                if (Portal) return "Sign-in needed";
                 if (Effective == "offline") return "No network";
+                if (Effective == "quad9" && Health == "blocked") return "Quad9 blocked here";
                 return On ? "Connected" : "Disconnected";
             }
         }
@@ -215,6 +239,8 @@ namespace DnsSwitch
             get
             {
                 if (!ServiceOk) return "The DNS Switch service isn't answering";
+                if (Portal) return "Encrypted DNS paused for this Wi-Fi's sign-in page";
+                if (Effective == "quad9" && Health == "blocked") return "This network blocks it · set a rule below";
                 switch (Effective)
                 {
                     case "quad9": return DohActive ? "Quad9 · encrypted (DNS over HTTPS)" : DohSupported ? "Quad9 · not encrypted" : "Quad9 · encryption needs Windows 11";
@@ -237,12 +263,13 @@ namespace DnsSwitch
             }
         }
 
+        // Network row: the Wi-Fi name (or wired network name), plus its rule if it has one.
         public string Network
         {
             get
             {
-                var up = Adapters.Where(a => a.Length >= 3 && a[1] == "Up").Select(a => a[0]).ToList();
-                return up.Count == 0 ? "Not connected" : string.Join(", ", up);
+                if (NetName == "") return "Not connected";
+                return Rule == "" ? NetName + "  ›" : NetName + " · " + ModeLabel(Rule) + "  ›";
             }
         }
     }
@@ -500,6 +527,11 @@ namespace DnsSwitch
             UpdateIcon();
             ni.Visible = true;
             ni.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) popup.TogglePopup(); };
+            ni.BalloonTipClicked += (s, e) =>
+            {
+                if (balloonOpensPortal) { try { Process.Start("http://www.msftconnecttest.com/redirect"); } catch { } }
+                else popup.ShowPopup();
+            };
             Popup.DebugLog("started; tray icon at " + TrayIconRect());
 
             var t = new Thread(() =>
@@ -514,7 +546,7 @@ namespace DnsSwitch
             t.Start();
 
             poll.Tick += (s, e) => Refresh();
-            poll.Interval = 15000;
+            poll.Interval = 10000;
             poll.Start();
             Refresh();
             if (showNow) popup.ShowPopup();
@@ -546,7 +578,7 @@ namespace DnsSwitch
             menu.BackColor = th.Card;
             Native.ScaleMenu(menu, Native.ScaleAt(Cursor.Position));
             miHeader.Text = S.Headline + " — " + S.Subline;
-            miQuad9.Checked = S.Effective == "quad9";
+            miQuad9.Checked = S.Effective == "quad9" || S.Portal;
             miCf.Checked = S.Effective == "cloudflare";
             miOff.Checked = S.ServiceOk && !S.On;
             miCf.Enabled = S.Warp != "missing";
@@ -575,7 +607,36 @@ namespace DnsSwitch
             }
         }
 
-        public void SetPollFast(bool fast) { poll.Interval = fast ? 2500 : 15000; }
+        public void SetPollFast(bool fast) { poll.Interval = fast ? 2500 : 10000; }
+
+        bool balloonOpensPortal;
+
+        // Tray notifications for things that happen on their own: a Wi-Fi sign-in page, coming back from one,
+        // and a network that blocks Quad9.
+        void Notify(State prev, State now)
+        {
+            if (!prev.ServiceOk || !now.ServiceOk) return;   // first status after starting, or service gone
+            string net = now.NetName == "" ? "this Wi-Fi" : now.NetName;
+            if (now.Portal && now.PortalEvents > prev.PortalEvents)
+            {
+                balloonOpensPortal = true;
+                ni.ShowBalloonTip(10000, "Sign-in needed on " + net,
+                    "DNS Switch paused encrypted DNS so the sign-in page can load. Click here to open it.", ToolTipIcon.Info);
+            }
+            else if (prev.Portal && !now.Portal && now.Effective == "quad9")
+            {
+                balloonOpensPortal = false;
+                ni.ShowBalloonTip(6000, now.Health == "blocked" ? "Signed in, but Quad9 is blocked" : "Signed in",
+                    now.Health == "blocked" ? "This network blocks Quad9. Click to choose what to use here."
+                                            : "Encrypted DNS is back on.", ToolTipIcon.Info);
+            }
+            else if (now.Health == "blocked" && prev.Health != "blocked" && now.Effective == "quad9")
+            {
+                balloonOpensPortal = false;
+                ni.ShowBalloonTip(8000, "Quad9 is blocked on " + net,
+                    "Lookups through Quad9 aren't getting through here. Click to choose what to use on this network.", ToolTipIcon.Warning);
+            }
+        }
 
         public async void Refresh()
         {
@@ -584,7 +645,9 @@ namespace DnsSwitch
             try
             {
                 var d = await Task.Run(() => SvcClient.Call("STATUS"));
+                var prev = S;
                 S = State.From(d);
+                Notify(prev, S);
                 UpdateIcon();
                 popup.OnState();
             }
@@ -689,6 +752,9 @@ namespace DnsSwitch
         public string VerifyResult;
         public int VerifyColor;
         readonly ContextMenuStrip gearMenu = new ContextMenuStrip();
+        readonly ContextMenuStrip netMenu = new ContextMenuStrip();   // rule for the current network
+        readonly List<ToolStripDropDown> menus = new List<ToolStripDropDown>();   // every menu of ours, submenus included
+        static readonly RectangleF RNet = new RectangleF(20, 382, 300, 38);
         string fontName = "Segoe UI", iconFont = "Segoe MDL2 Assets";
 
         // logical hit rectangles
@@ -739,14 +805,32 @@ namespace DnsSwitch
             miDiag.DropDownItems.Add(new ToolStripMenuItem("Open service log", null, (s, e) => OpenFile(ServiceLog)));
             miDiag.DropDownItems.Add(new ToolStripMenuItem("Open panel log", null, (s, e) => OpenFile(Path.Combine(UiDir, "ui-debug.log"))));
             miDiag.DropDownItems.Add(miDebug);
+            var miRules = new ToolStripMenuItem("Network rules");
+            miRules.DropDownItems.Add("(none)");   // filled in when the menu opens
             gearMenu.Items.AddRange(new ToolStripItem[] {
-                miAbout, new ToolStripSeparator(), miStartup,
+                miAbout, new ToolStripSeparator(), miStartup, miRules,
                 new ToolStripMenuItem("Windows network settings", null, (s, e) => Process.Start("ms-settings:network")),
                 miCloudflare, miDiag, new ToolStripSeparator(),
                 new ToolStripMenuItem("Exit DNS Switch", null, (s, e) => { Hide(); app.ExitApp(); }) });
+            menus.AddRange(new ToolStripDropDown[] { gearMenu, miDiag.DropDown, miRules.DropDown, netMenu });
+            netMenu.Closed += (s, e) => { menuOpen = false; if (Visible) Activate(); };
             gearMenu.Opening += (s, e) =>
             {
-                foreach (ToolStripDropDown m in new ToolStripDropDown[] { gearMenu, miDiag.DropDown })
+                miRules.DropDownItems.Clear();
+                if (app.S.Rules.Count == 0)
+                    miRules.DropDownItems.Add(new ToolStripMenuItem("No rules yet: click Network in the panel") { Enabled = false });
+                else
+                {
+                    miRules.DropDownItems.Add(new ToolStripMenuItem("Click a rule to forget it") { Enabled = false });
+                    foreach (var r in app.S.Rules.OrderBy(x => x.Key))
+                    {
+                        string key = r.Key;
+                        string name = key.Substring(key.IndexOf(':') + 1);
+                        miRules.DropDownItems.Add(new ToolStripMenuItem(name + ":  " + State.ModeLabel(r.Value), null,
+                            (o, a) => app.Do("UNRULE " + Uri.EscapeDataString(key), "Forgetting the rule for " + name)));
+                    }
+                }
+                foreach (ToolStripDropDown m in new ToolStripDropDown[] { gearMenu, miDiag.DropDown, miRules.DropDown })
                 {
                     m.Renderer = new MenuRenderer(th);
                     Native.ScaleMenu(m, scale);
@@ -832,6 +916,7 @@ namespace DnsSwitch
             if (!Visible) return;
             DebugLog("hide: " + why + (menuOpen ? " (menu open)" : ""));
             if (gearMenu.Visible) gearMenu.Close();
+            if (netMenu.Visible) netMenu.Close();
             Hide();
             hiddenAt = DateTime.Now;
         }
@@ -866,7 +951,7 @@ namespace DnsSwitch
                 {
                     var info = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(l, typeof(Native.MSLLHOOKSTRUCT));
                     var pt = new Point(info.pt.X, info.pt.Y);
-                    bool inside = Bounds.Contains(pt) || (gearMenu.Visible && gearMenu.Bounds.Contains(pt));
+                    bool inside = Bounds.Contains(pt) || menus.Any(mn => mn.Visible && mn.Bounds.Contains(pt));
                     if (!inside)
                     {
                         // A press on our own tray icon: leave it to the icon's click, which toggles the popup closed.
@@ -1031,7 +1116,35 @@ namespace DnsSwitch
             if (RSegR.Contains(p) && s.Warp != "missing") return "cloudflare";
             if (RDoh.Contains(p) && s.Shown == "quad9" && s.DohSupported) return "doh";
             if (RVerify.Contains(p) && s.On) return "verify";
+            if (RNet.Contains(p) && s.NetName != "") return "network";
             return "";
+        }
+
+        // "On <network>, always use: ..." for the network we're on now.
+        void ShowNetMenu()
+        {
+            var s = app.S;
+            netMenu.Items.Clear();
+            netMenu.Items.Add(new ToolStripMenuItem("On " + s.NetName + ", always use:") { Enabled = false });
+            netMenu.Items.Add(new ToolStripSeparator());
+            AddRuleItem("Quad9", "quad9", s);
+            if (s.Warp != "missing") AddRuleItem("The Cloudflare One client", "cloudflare", s);
+            AddRuleItem("Normal DNS (DNS Switch off)", "off", s);
+            netMenu.Items.Add(new ToolStripSeparator());
+            AddRuleItem("No rule: my usual choice", "none", s);
+            netMenu.Renderer = new MenuRenderer(th);
+            Native.ScaleMenu(netMenu, scale);
+            netMenu.BackColor = th.Card;
+            menuOpen = true;
+            netMenu.Show(this, new Point((int)(RNet.Right * scale), (int)(RNet.Bottom * scale)), ToolStripDropDownDirection.BelowLeft);
+        }
+
+        void AddRuleItem(string text, string action, State s)
+        {
+            string net = s.NetName;
+            var mi = new ToolStripMenuItem(text, null, (o, e) => app.Do("RULE " + action, "Saving the rule for " + net));
+            mi.Checked = action == "none" ? s.Rule == "" : s.Rule == action;
+            netMenu.Items.Add(mi);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -1084,6 +1197,9 @@ namespace DnsSwitch
                     break;
                 case "verify":
                     app.Verify();
+                    break;
+                case "network":
+                    ShowNetMenu();
                     break;
             }
         }
@@ -1183,7 +1299,8 @@ namespace DnsSwitch
                 Line(g, 344);
                 Row(g, 344, "DNS servers", s.Servers, th.Sub, fT, fS);
                 Line(g, 382);
-                Row(g, 382, "Network", s.Network, th.Sub, fT, fS);
+                if (hover == "network") using (var p = IconArt.Round(RNet.X + 1, RNet.Y, RNet.Width - 2, RNet.Height - 1, 11)) using (var b = new SolidBrush(th.SegSel)) g.FillPath(b, p);
+                Row(g, 382, "Network", s.Network, s.Rule != "" ? accent : th.Sub, fT, fS);
                 Line(g, 420);
                 if (hover == "verify") using (var p = IconArt.Round(RVerify.X + 1, RVerify.Y, RVerify.Width - 2, RVerify.Height - 1, 11)) using (var b = new SolidBrush(th.SegSel)) g.FillPath(b, p);
                 string vr = VerifyResult ?? (s.On ? "Run check  ›" : "—");
@@ -1194,7 +1311,7 @@ namespace DnsSwitch
             // footer message
             if (!string.IsNullOrEmpty(Note) || !s.ServiceOk)
                 using (var f = F(12, FontStyle.Regular))
-                    Txt(g, s.ServiceOk ? Note : "Run tools\\install.ps1 to install the service", f, NoteIsError || !s.ServiceOk ? th.Bad : th.Sub,
+                    Txt(g, s.ServiceOk ? Note : "Reinstall DNS Switch to bring its service back", f, NoteIsError || !s.ServiceOk ? th.Bad : th.Sub,
                         new RectangleF(20, 460, 300, 20), StringAlignment.Center, StringAlignment.Center);
         }
 
@@ -1258,6 +1375,15 @@ namespace DnsSwitch
             states["cloudflare"] = Fake("cloudflare", "1", "1", "Connected", "Wi-Fi|Up|127.0.2.2, 127.0.2.3");
             states["off"] = Fake("router", "1", "1", "Disconnected", "Wi-Fi|Up|192.168.1.1");
             states["noservice"] = new Dictionary<string, string> { { "svcError", "x" } };
+            var portal = Fake("router", "1", "1", "Disconnected", "Wi-Fi|Up|10.0.0.1");
+            portal["mode"] = "quad9"; portal["network"] = "Airport Free Wi-Fi"; portal["portal"] = "1"; portal["health"] = "portal";
+            states["portal"] = portal;
+            var blocked = Fake("quad9", "1", "1", "Disconnected", "Wi-Fi|Up|9.9.9.9, 149.112.112.112");
+            blocked["network"] = "Office Guest"; blocked["health"] = "blocked";
+            states["blocked"] = blocked;
+            var rule = Fake("router", "1", "1", "Disconnected", "Wi-Fi|Up|192.168.1.1");
+            rule["rule"] = "off";
+            states["rule"] = rule;
             var win10 = Fake("quad9", "0", "0", "Disconnected", "Wi-Fi|Up|9.9.9.9, 149.112.112.112");
             win10["dohSupported"] = "0";
             states["win10"] = win10;
@@ -1280,7 +1406,9 @@ namespace DnsSwitch
             return new Dictionary<string, string> {
                 { "ok", "1" }, { "mode", eff == "router" ? "off" : eff }, { "provider", eff == "router" ? "quad9" : eff },
                 { "doh", doh }, { "dohActive", dohActive }, { "effective", eff }, { "warp", warp }, { "warpNet", "healthy" },
-                { "warpMode", "dot" }, { "busy", "0" }, { "adapters", adapters + ";Ethernet|Disconnected|" } };
+                { "warpMode", "dot" }, { "busy", "0" }, { "adapters", adapters + ";Ethernet|Disconnected|" },
+                { "network", "Home Wi-Fi" }, { "rule", "" }, { "health", "ok" }, { "portal", "0" }, { "portalEvents", "0" },
+                { "rules", "wifi%3AHome%20Wi-Fi|off;wifi%3ACafe%20Corner|quad9" } };
         }
 
 
