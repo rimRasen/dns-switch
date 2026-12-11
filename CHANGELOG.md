@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1 - 2026-12-11
+
+- **Start with Windows is now on by default**: the tray app turns it on the first time it runs (this includes upgrading from an earlier version). If you turn it off, it stays off.
+- Uninstall also removes the tray app's per-user preference.
+
 ## 1.2.0 - 2026-12-10
 
 - **Wi-Fi sign-in pages:** when a hotel, café or airport sign-in page is in the way of Quad9, DNS Switch pauses Quad9 so the page can load and turns encrypted Quad9 back on by itself once you're online. Tray notifications for both; clicking the first opens the sign-in page.

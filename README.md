@@ -40,7 +40,7 @@ Running the setup again installs over the existing version and keeps your settin
 
 The setup isn't code-signed, so Windows SmartScreen may show *Windows protected your PC*: choose **More info > Run anyway** if you trust the download. You can check it against the `.sha256` file on the release page first, or build it yourself from source (below).
 
-**Start with Windows** is off by default: turn it on from the gear menu or the tray icon's right-click menu. The service starts with Windows either way and keeps your choice applied.
+**Start with Windows** is on by default, so the tray icon is there after every sign-in. Turn it off from the gear menu or the tray icon's right-click menu and it stays off. The service starts with Windows either way and keeps your choice applied.
 
 ## Uninstall
 

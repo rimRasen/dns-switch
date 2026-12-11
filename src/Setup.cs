@@ -364,6 +364,7 @@ namespace DnsSwitch.Setup
             Registry.LocalMachine.DeleteSubKeyTree(Paths.UninstallKey, false);
             using (var run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
                 if (run != null) run.DeleteValue("DNS Switch", false);
+            Registry.CurrentUser.DeleteSubKeyTree(@"Software\DNS Switch", false);
             TryDelete(Paths.Shortcut);
             TryDeleteDir(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DNS Switch"));
             TryDeleteDir(Paths.InstallDir);

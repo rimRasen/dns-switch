@@ -514,6 +514,7 @@ namespace DnsSwitch
 
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string RunName = "DNS Switch";
+        const string PrefsKey = @"Software\DNS Switch";
 
         public TrayApp(EventWaitHandle showEvt, bool showNow)
         {
@@ -521,6 +522,7 @@ namespace DnsSwitch
             popup.CreateControl();
             var h = popup.Handle; // force handle for BeginInvoke
 
+            StartupDefault();
             BuildMenu();
             ni.ContextMenuStrip = menu;
             ni.Text = "DNS Switch";
@@ -605,6 +607,20 @@ namespace DnsSwitch
                 if (on) k.SetValue(RunName, "\"" + Application.ExecutablePath + "\" --tray");
                 else k.DeleteValue(RunName, false);
             }
+            using (var p = Registry.CurrentUser.CreateSubKey(PrefsKey)) p.SetValue("StartupSet", 1);
+        }
+
+        // Start with Windows is on by default: the first run turns it on and remembers that, so turning it
+        // off later sticks. When it's on, the entry is rewritten each run so it always points at this exe.
+        void StartupDefault()
+        {
+            try
+            {
+                bool set;
+                using (var p = Registry.CurrentUser.OpenSubKey(PrefsKey)) set = p != null && p.GetValue("StartupSet") != null;
+                if (!set || GetStartup()) SetStartup(true);
+            }
+            catch { }
         }
 
         public void SetPollFast(bool fast) { poll.Interval = fast ? 2500 : 10000; }
